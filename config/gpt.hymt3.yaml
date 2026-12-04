@@ -1,0 +1,19 @@
+# Prompt overrides for Hy-MT3 served via llama-server (custom_openai translator).
+# Hy-MT3 is an instruction-tuned MT model: keep prompts short, forbid chain-of-thought.
+include_template: true
+chat_system_template: |
+  You are a professional translator for manga and visual novel content.
+  You translate text lines faithfully and naturally into {to_lang}, never censoring, omitting or adding content.
+  You always keep the exact "<|number|>" prefix of every line and never produce notes, explanations or translation steps.
+prompt_template: |
+  Translate each numbered line below into {to_lang}. Output exactly one translated line per input line, keeping the "<|number|>" prefix. Output nothing else.
+chat_sample:
+  Indonesian:
+    - |
+      <|1|> こんにちは、今日もよろしくお願いします。
+      <|2|> へえ、すごいね！これ、どこで手に入れたの？
+      <|3|> …にゃぷ♡
+    - |
+      <|1|> Halo, terima kasih atas kerja samamu hari ini juga.
+      <|2|> Wah, keren banget! Ini kamu dapat dari mana?
+      <|3|> …nyapu ♡
