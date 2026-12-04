@@ -73,6 +73,7 @@ from manga_translator.config import (  # noqa: E402
     Detector,
     Inpainter,
     Ocr,
+    Renderer,
     Translator,
 )
 from manga_translator.translators.common import VALID_LANGUAGES  # noqa: E402
@@ -188,8 +189,26 @@ def build_config(cmd: dict) -> Config:
 
     cfg.detector.detector = Detector(DETECTOR)
     cfg.detector.detection_size = 2048
-    cfg.ocr.ocr = Ocr(OCR_MODEL)
+    # OCR model choice: manga-ocr hallucinates kana on Western/Latin lettering,
+    # so when the job declares a non-CJK source language, switch to the
+    # Tesseract backend automatically.
+    src = (cmd.get("source_lang") or "").lower()
+    if src and src not in ("ja", "jp", "japanese", "zh", "chs", "cht", "ko", "kor", "auto", "all"):
+        if os.environ.get("STRATA_API_KEY"):
+            cfg.ocr.ocr = Ocr("strata")
+            log.info("source_lang=%s -> OCR backend: strata vision (%s)", src, os.environ.get("STRATA_OCR_MODEL", "qwen3.8-flash-next-iq3_s"))
+        else:
+            cfg.ocr.ocr = Ocr("tesseract")
+            log.info("source_lang=%s -> OCR backend: tesseract (no STRATA_API_KEY)", src)
+    else:
+        cfg.ocr.ocr = Ocr(OCR_MODEL)
     cfg.inpainter.inpainter = Inpainter(INPAINTER)
+    # Mask-aware renderer: lays text inside the actual bubble mask (extracted
+    # from the original image) instead of warping into the OCR bounding rect,
+    # which let text spill out of jagged/irregular bubbles (with a font-size
+    # fit search added in render_textblock_list_eng). Only used when target
+    # language is horizontal (see LANGUAGE_ORIENTATION_PRESETS).
+    cfg.render.renderer = Renderer.manga2Eng
     return cfg
 
 
@@ -198,7 +217,7 @@ def get_translator() -> MangaTranslatorLocal:
     if translator is None:
         translator = MangaTranslatorLocal(
             {
-                "verbose": False,
+                "verbose": os.environ.get("ENGINE_VERBOSE", "0") == "1",
                 "attempts": 1,
                 "ignore_errors": False,
                 "model_dir": MODEL_DIR,

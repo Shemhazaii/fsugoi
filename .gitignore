@@ -51,3 +51,8 @@ MANIFEST
 # SSL Used for running server locally
 cert.pem
 key.pem
+
+# local runtime state (uploads/results/debug)
+files/
+llama/
+probe_*.py

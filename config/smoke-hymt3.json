@@ -1,0 +1,32 @@
+{
+  "translator": {
+    "translator": "custom_openai",
+    "target_lang": "IND",
+    "no_text_lang_skip": false,
+    "skip_lang": null,
+    "gpt_config": "config/gpt.hymt3.yaml",
+    "translator_chain": null,
+    "selective_translation": null
+  },
+  "detector": {
+    "detector": "default",
+    "detection_size": 2048,
+    "text_threshold": 0.5
+  },
+  "ocr": {
+    "ocr": "mocr",
+    "use_mocr_merge": false,
+    "min_text_length": 0,
+    "ignore_bubble": 0
+  },
+  "inpainter": {
+    "inpainter": "default",
+    "inpainting_size": 1024,
+    "inpainting_precision": "bf16"
+  },
+  "render": {
+    "renderer": "default"
+  },
+  "kernel_size": 3,
+  "mask_dilation_offset": 20
+}

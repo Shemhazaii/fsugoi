@@ -135,12 +135,15 @@ def CJK_Compatibility_Forms_translate(cdpt: str, direction: int):
             return cdpt, 0
     return cdpt, 0
 
-def compact_special_symbols(text: str) -> str:  
+def compact_special_symbols(text: str, keep_punct_spacing: bool = False) -> str:  
     text = text.replace('...', '…')  
     text = text.replace('..', '…')      
-    # Remove half-width and full-width spaces after each punctuation mark
-    pattern = r'([^\w\s])[ \u3000]+'  
-    text = re.sub(pattern, r'\1', text) 
+    # Remove half-width and full-width spaces after each punctuation mark.
+    # For Latin-script targets the space after punctuation is meaningful
+    # ("banget, makanya"), so keep it there.
+    if not keep_punct_spacing:
+        pattern = r'([^\w\s])[ \u3000]+'  
+        text = re.sub(pattern, r'\1', text) 
     return text
     
 def rotate_image(image, angle):
@@ -675,6 +678,11 @@ def calc_horizontal(font_size: int, text: str, max_width: int, max_height: int, 
                 normalized_syls.append(syl)
         syllables.append(normalized_syls)
 
+    # Word-only wrapping when hyphenation is disabled: a word is never broken
+    # across lines (UX requirement), even if it overflows the box width.
+    if not hyphenate:
+        syllables = [[w] for w in words]
+
     line_words_list = []
     line_width_list = []
     hyphenation_idx_list = []
@@ -721,9 +729,19 @@ def calc_horizontal(font_size: int, text: str, max_width: int, max_height: int, 
 
         current_width = whitespace_offset_x if line_width > 0 else 0
 
-        if line_width + current_width + word_widths[i] <= max_width + hyphen_offset_x:
+        # Hard cap: when hyphenation is off, never put more than 3 words on a
+        # line (short-column comic UX); font auto-shrink handles the width.
+        if line_width + current_width + word_widths[i] <= max_width + hyphen_offset_x \
+                and (hyphenate or len(line_words) < 3):
             line_words.append(i)
             line_width += current_width + word_widths[i]
+            i += 1
+        elif word_widths[i] > max_width and not hyphenate:
+            # Put the whole oversized word on its own line, never split it
+            if line_width > 0:
+                break_line()
+            line_words.append(i)
+            line_width = word_widths[i]
             i += 1
         elif word_widths[i] > max_width:
             # We know no syllable can be larger than max_width
@@ -1190,7 +1208,8 @@ def put_text_horizontal(font_size: int, text: str, width: int, height: int, alig
     if any(is_right_to_left_char(c) for c in text):
         # Not compacted: Arabic keeps its spaces after punctuation
         return put_text_horizontal_rtl(font_size, text, width, height, alignment, fg, bg, line_spacing)
-    text = compact_special_symbols(text)
+    text = compact_special_symbols(text, keep_punct_spacing=any(
+        'a' <= c <= 'z' or 'A' <= c <= 'Z' for c in text))
     if not text :
         return
     bg_size = int(max(font_size * 0.07, 1)) if bg is not None else 0

@@ -17,7 +17,7 @@ from .keys import CUSTOM_OPENAI_API_KEY, CUSTOM_OPENAI_API_BASE, CUSTOM_OPENAI_M
 class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
     _INVALID_REPEAT_COUNT = 2  # 如果检测到"无效"翻译，最多重复 2 次
     _MAX_REQUESTS_PER_MINUTE = 40  # 每分钟最大请求次数
-    _TIMEOUT = 40  # 在重试之前等待服务器响应的时间（秒）
+    _TIMEOUT = 3600  # dinaikkan dari 40s: Hy-MT3-7B di llama-server CPU-only butuh >40s per request (~0.15 tok/s)
     _RETRY_ATTEMPTS = 3  # 在放弃之前重试错误请求的次数
     _TIMEOUT_RETRY_ATTEMPTS = 3  # 在放弃之前重试超时请求的次数
     _RATELIMIT_RETRY_ATTEMPTS = 3  # 在放弃之前重试速率限制请求的次数
@@ -41,7 +41,7 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
         ConfigGPT.__init__(self, config_key=_CONFIG_KEY)
         self.model = model
         CommonTranslator.__init__(self)
-        self.client = openai.AsyncOpenAI(api_key=api_key or CUSTOM_OPENAI_API_KEY or "ollama") # required, but unused for ollama
+        self.client = openai.AsyncOpenAI(api_key=api_key or CUSTOM_OPENAI_API_KEY or "ollama", timeout=7200.0, max_retries=1) # required, but unused for ollama; timeout besar untuk backend CPU-only lambat
         self.client.base_url = api_base or CUSTOM_OPENAI_API_BASE
         self.token_count = 0
         self.token_count_last = 0
@@ -193,6 +193,13 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
             # When there is only one query LLMs likes to exclude the <|1|> # Maybe it can be removed, but it causes no errors
             if not new_translations[0].strip():
                 new_translations = new_translations[1:]
+
+            # The model sometimes emits a spurious empty marker (e.g. "<|4|><|5|>..."
+            # with all following lines shifted by one). When we have at least as many
+            # entries as queries, dropping empty entries restores correct alignment
+            # before the truncation/padding below would bake the shift in.
+            if len(new_translations) >= query_size and any(not t for t in new_translations):
+                new_translations = [t for t in new_translations if t]
 
             if len(new_translations) <= 1 and query_size > 1:
                 # Try splitting by newlines instead

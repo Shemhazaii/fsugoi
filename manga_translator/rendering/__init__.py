@@ -45,7 +45,7 @@ def count_text_length(text: str) -> float:
             length += 1.0
     return length
 
-def resize_regions_to_font_size(img: np.ndarray, text_regions: List['TextBlock'], font_size_fixed: int, font_size_offset: int, font_size_minimum: int):  
+def resize_regions_to_font_size(img: np.ndarray, text_regions: List['TextBlock'], font_size_fixed: int, font_size_offset: int, font_size_minimum: int, hyphenate: bool = True):  
     """
     Adjust text region size to accommodate font size and translated text length.
     
@@ -83,6 +83,24 @@ def resize_regions_to_font_size(img: np.ndarray, text_regions: List['TextBlock']
             target_font_size = current_base_font_size + font_size_offset  
 
         target_font_size = max(target_font_size, font_size_minimum, 1)  
+        # Word-integrity shrink: when hyphenation is disabled, reduce the font
+        # size until every wrapped line (word-only, max 3 words/line) fits the
+        # region width (floor at font_size_minimum) — text size adapts to the
+        # bubble, never break a word across lines.
+        if not hyphenate:
+            _trans = (region.get_translation_for_rendering() or '').strip()
+            if _trans:
+                _avail_w = region.unrotated_size[0]
+                while target_font_size > font_size_minimum:
+                    _lines, _widths = text_render.calc_horizontal(
+                        target_font_size, _trans,
+                        max_width=_avail_w, max_height=10**6,
+                        language=getattr(region, "target_lang", "en_US"),
+                        hyphenate=False,
+                    )
+                    if _widths and max(_widths) <= _avail_w:
+                        break
+                    target_font_size -= 1
         # print("-" * 50)
         # logger.debug(f"Calculated target font size: {target_font_size} for text '{region.translation}'")  
 
@@ -90,16 +108,28 @@ def resize_regions_to_font_size(img: np.ndarray, text_regions: List['TextBlock']
         single_axis_expanded = False
         dst_points = None
         
-        if region.horizontal: 
+        # Determine effective render direction the same way render() does, so
+        # polygon expansion matches the direction the text is actually drawn in
+        # (fixes narrow vertical-JP regions rendered as horizontal Latin text).
+        _forced = region._direction if hasattr(region, "_direction") else region.direction
+        if _forced in ("horizontal", "h"):
+            render_horizontally = True
+        elif _forced in ("vertical", "v"):
+            render_horizontally = False
+        else:
+            render_horizontally = region.horizontal
+
+        if render_horizontally: 
             used_rows = len(region.texts)
             # logger.debug(f"Horizontal text - used rows: {used_rows}")
             
             line_text_list, _ = text_render.calc_horizontal(
-                region.font_size,
+                target_font_size,
                 region.translation,
                 max_width=region.unrotated_size[0],
                 max_height=region.unrotated_size[1],
-                language=getattr(region, "target_lang", "en_US")
+                language=getattr(region, "target_lang", "en_US"),
+                hyphenate=hyphenate,
             )
             needed_rows = len(line_text_list)
             # logger.debug(f"Needed rows: {needed_rows}")                
@@ -109,16 +139,19 @@ def resize_regions_to_font_size(img: np.ndarray, text_regions: List['TextBlock']
                 try:  
                     poly = Polygon(region.unrotated_min_rect[0])
                     minx, miny, maxx, maxy = poly.bounds
-                    poly = affinity.scale(poly, xfact=scale_x, yfact=1.0, origin=(minx, miny))        
+                    # Expand into whichever side has free canvas (fixes right/bottom-edge
+                    # regions being pushed off-page and text cropped).
+                    extra = (maxx - minx) * (scale_x - 1)
+                    ox = minx if (maxx + extra) <= img.shape[1] else maxx
+                    poly = affinity.scale(poly, xfact=scale_x, yfact=1.0, origin=(ox, miny))
                 
                     pts = np.array(poly.exterior.coords[:4])  
                     dst_points = rotate_polygons(  
                         region.center, pts.reshape(1, -1), -region.angle,  
                         to_int=False  
                     ).reshape(-1, 4, 2)  
-                    # 移除边界限制，允许文本超出检测框边界
-                    # dst_points[..., 0] = dst_points[..., 0].clip(0, img.shape[1] - 1)  
-                    # dst_points[..., 1] = dst_points[..., 1].clip(0, img.shape[0] - 1)  
+                    dst_points[..., 0] = dst_points[..., 0].clip(0, img.shape[1] - 1)  
+                    dst_points[..., 1] = dst_points[..., 1].clip(0, img.shape[0] - 1)  
                     dst_points = dst_points.astype(np.int64)
                     single_axis_expanded = True
                     # logger.debug(f"Successfully expanded horizontal text width: xfact={scale_x:.2f}")  
@@ -126,7 +159,7 @@ def resize_regions_to_font_size(img: np.ndarray, text_regions: List['TextBlock']
                     # logger.error(f"Failed to expand horizontal text: {e}")  
                     pass
                     
-        if region.vertical:
+        if not render_horizontally:
             used_cols = len(region.texts)
             # logger.debug(f"Vertical text - used columns: {used_cols}")
             
@@ -142,19 +175,20 @@ def resize_regions_to_font_size(img: np.ndarray, text_regions: List['TextBlock']
                 try:  
                     poly = Polygon(region.unrotated_min_rect[0])
                     minx, miny, maxx, maxy = poly.bounds
-                    poly = affinity.scale(poly, xfact=1.0, yfact=scale_x, origin=(minx, miny))                    
+                    extra = (maxy - miny) * (scale_x - 1)
+                    oy = miny if (maxy + extra) <= img.shape[0] else maxy
+                    poly = affinity.scale(poly, xfact=1.0, yfact=scale_x, origin=(minx, oy))
                     
                     pts = np.array(poly.exterior.coords[:4])  
                     dst_points = rotate_polygons(  
                         region.center, pts.reshape(1, -1), -region.angle,  
                         to_int=False  
                     ).reshape(-1, 4, 2)  
-                    # 移除边界限制，允许文本超出检测框边界
-                    # dst_points[..., 0] = dst_points[..., 0].clip(0, img.shape[1] - 1)  
-                    # dst_points[..., 1] = dst_points[..., 1].clip(0, img.shape[0] - 1)  
+                    dst_points[..., 0] = dst_points[..., 0].clip(0, img.shape[1] - 1)  
+                    dst_points[..., 1] = dst_points[..., 1].clip(0, img.shape[0] - 1)  
                     dst_points = dst_points.astype(np.int64)
                     single_axis_expanded = True
-                    # logger.debug(f"Successfully expanded vertical text width: xfact={scale_x:.2f}")  
+                    # logger.debug(f"Successfully expanded vertical text width: xfact={scale_x:.2f}")
                 except Exception as e:  
                     # logger.error(f"Failed to expand vertical text: {e}")  
                     pass
@@ -249,7 +283,7 @@ async def dispatch(
     text_regions = list(filter(lambda region: region.translation, text_regions))
 
     # Resize regions that are too small
-    dst_points_list = resize_regions_to_font_size(img, text_regions, font_size_fixed, font_size_offset, font_size_minimum)
+    dst_points_list = resize_regions_to_font_size(img, text_regions, font_size_fixed, font_size_offset, font_size_minimum, hyphenate)
 
     # TODO: Maybe remove intersections
 

@@ -1,3 +1,5 @@
+import os
+import re
 import cv2
 import numpy as np
 from PIL import Image
@@ -8,6 +10,7 @@ from .ballon_extractor import extract_ballon_region
 from ..utils import TextBlock, rect_distance
 
 WHITE = (255, 255, 255)
+_RENDER_DEBUG_DIR = os.environ.get('RENDER_DEBUG_DIR', '')
 BLACK = (0, 0, 0)
 PUNSET_RIGHT_ENG = {'.', '?', '!', ':', ';', ')', '}', "\""}
 
@@ -99,7 +102,7 @@ def seg_eng(text: str) -> List[str]:
     """
     # TODO: replace with regexes
 
-    text = text.strip().upper().replace('  ', ' ').replace(' .', '.').replace('\n', ' ')
+    text = text.strip().replace('  ', ' ').replace(' .', '.').replace('\n', ' ')
     processed_text = ''
 
     # dumb way to ensure spaces between words
@@ -358,7 +361,10 @@ def render_textblock_list_eng(
     def calculate_font_values(font_size: int, words: List[str]):
         font_size = int(font_size)
         sw = int(font_size * stroke_width)
-        line_height = int(font_size * 0.8)
+        # 0.95 (not 0.8): render_lines advances each line by ~font_size, so the
+        # layout row height must cover descenders of mixed-case text or
+        # consecutive lines collide.
+        line_height = int(font_size * 0.95)
         delimiter_glyph = get_char_glyph(delimiter, font_size, 0)
         delimiter_len = delimiter_glyph.advance.x >> 6
         base_length = -1
@@ -415,7 +421,7 @@ def render_textblock_list_eng(
                 # print(region.translation, region.enlarged_xyxy, region.enlarge_ratio)
                 # print('>->', region2.translation, region2.enlarged_xyxy, region2.enlarge_ratio)
 
-    for region in text_regions:
+    for _ridx, region in enumerate(text_regions):
         words = seg_eng(region.translation)
         if not words:
             continue
@@ -425,6 +431,62 @@ def render_textblock_list_eng(
         # non-dl textballon segmentation
         # Extract ballon region
         ballon_mask, xyxy = extract_ballon_region(original_img, region.xywh, enlarge_ratio=region.enlarge_ratio)
+
+        # Western-comic caption boxes are DARK rectangles with light text;
+        # the white-fill/canny bubble extractors don't recognize them, so the
+        # mask leaks across the whole light panel and long translations render
+        # microscopically. If the OCR crop itself sits on a dark background,
+        # override with a grown-rectangle mask bounded by the box's own color.
+        try:
+            _x1, _y1, _w0, _h0 = (int(v) for v in region.xywh)
+            _gx, _gy = _x1 - xyxy[0], _y1 - xyxy[1]
+            win = original_img[xyxy[1]:xyxy[3], xyxy[0]:xyxy[2]]
+            crop0 = win[max(0, _gy):_gy + _h0, max(0, _gx):_gx + _w0]
+            if crop0.size and crop0.shape[0] >= 12 and crop0.shape[1] >= 12:
+                g0 = cv2.cvtColor(crop0, cv2.COLOR_BGR2GRAY)
+                box_col = np.median(crop0.reshape(-1, 3), axis=0)
+                if np.median(g0) < 110 and (g0 < 90).mean() > 0.55:
+                    # grow from the OCR rect outward while the border line still
+                    # matches the box color (caption box interior)
+                    ax1, ay1, ax2, ay2 = _gx, _gy, _gx + _w0, _gy + _h0
+                    lim = int(0.6 * max(_w0, _h0))
+                    for _ in range(lim):
+                        grew = False
+                        if ay1 > 0 and np.abs(win[ay1 - 1].reshape(-1, 3).astype(int) - box_col).mean() < 55:
+                            ay1 -= 1; grew = True
+                        if ay2 + 1 < win.shape[0] and np.abs(win[ay2 + 1].reshape(-1, 3).astype(int) - box_col).mean() < 55:
+                            ay2 += 1; grew = True
+                        if ax1 > 0 and np.abs(win[:, ax1 - 1].reshape(-1, 3).astype(int) - box_col).mean() < 55:
+                            ax1 -= 1; grew = True
+                        if ax2 + 1 < win.shape[1] and np.abs(win[:, ax2 + 1].reshape(-1, 3).astype(int) - box_col).mean() < 55:
+                            ax2 += 1; grew = True
+                        if not grew:
+                            break
+                    if (ax2 - ax1) * (ay2 - ay1) > 0.8 * _w0 * _h0:
+                        rect_mask = np.zeros_like(ballon_mask)
+                        rect_mask[max(0, ay1):ay2 + 1, max(0, ax1):ax2 + 1] = 255
+                        ballon_mask = rect_mask
+        except Exception:
+            pass
+
+        # Cut other regions' OCR rects out of this region's usable mask, so a
+        # leaked/merged mask (e.g. a white signboard bleeding into an
+        # overlapping white bubble) can never overprint another region's text.
+        pre_cut = ballon_mask.copy()
+        for other in text_regions:
+            if other is region or not other.translation.strip():
+                continue
+            _ox1 = int(other.xywh[0] - xyxy[0])
+            _oy1 = int(other.xywh[1] - xyxy[1])
+            _ox2 = _ox1 + int(other.xywh[2])
+            _oy2 = _oy1 + int(other.xywh[3])
+            _xa, _ya = max(0, _ox1), max(0, _oy1)
+            _xb, _yb = min(ballon_mask.shape[1], _ox2), min(ballon_mask.shape[0], _oy2)
+            if _xb > _xa and _yb > _ya:
+                ballon_mask[_ya:_yb, _xa:_xb] = 0
+        if (ballon_mask > 0).sum() < 0.3 * (region.xywh[2] * region.xywh[3]):
+            # cuts destroyed the mask entirely — keep the original instead
+            ballon_mask = pre_cut
         ballon_area = (ballon_mask > 0).sum()
         rotated, rx, ry = False, 0, 0
 
@@ -479,11 +541,94 @@ def render_textblock_list_eng(
             font_size = int(font_size * font_size_multiplier)
             font_size, sw, line_height, delimiter_len, base_length, word_lengths = calculate_font_values(font_size, words)
 
-        textlines = layout_lines_aligncenter(ballon_mask, words, word_lengths, delimiter_len, line_height, delimiter=delimiter)
+        # --- Mask-aware font fit -------------------------------------------------
+        # Original code laid out once at the (OCR-derived) font size and pasted
+        # regardless of whether lines crossed the balloon's jagged edges (text
+        # landed on the artwork) and never grew text, leaving big balloons
+        # half-empty. Search font size: shrink until every line rect sits fully
+        # inside the balloon mask, then grow as large as still fits.
+        bh_m, bw_m = ballon_mask.shape[:2]
+        orig_font_size = max(1, int(region.font_size))
 
+        def layout_at(fs_candidate):
+            fs_i = max(1, int(fs_candidate))
+            fs_v, sw_v, lh_v, dl_v, bl_v, wlens_v = calculate_font_values(fs_i, words)
+            lines_v = layout_lines_aligncenter(ballon_mask, words, wlens_v, dl_v, lh_v, delimiter=delimiter)
+            if not lines_v:
+                return None
+            line_cy_v = np.array([l.pos_y for l in lines_v]).mean() + lh_v / 2
+            region_cy_v = region_y + region_h / 2
+            yoff_v = int(round(np.clip(region_cy_v - line_cy_v, -lh_v, lh_v)))
+            fits = True
+            for l in lines_v:
+                x1, x2 = int(l.pos_x - sw_v), int(l.pos_x + l.length + sw_v)
+                y1, y2 = int(l.pos_y + yoff_v), int(l.pos_y + lh_v + yoff_v)
+                if x1 < 0 or y1 < 0 or x2 > bw_m or y2 > bh_m:
+                    fits = False
+                    break
+                if not (ballon_mask[max(0, y1):y2, max(0, x1):x2] >= 128).all():
+                    fits = False
+                    break
+            return {'font_size': fs_v, 'sw': sw_v, 'line_height': lh_v,
+                    'delimiter_len': dl_v, 'base_length': bl_v,
+                    'word_lengths': wlens_v, 'textlines': lines_v,
+                    'y_offset': yoff_v, 'fits': fits}
+
+        best_fit = layout_at(font_size)
+        if best_fit is None:
+            continue
+        if not best_fit['fits']:
+            shrink_floor = max(8, int(font_size * 0.45))
+            cand = font_size
+            while cand > shrink_floor:
+                cand = max(shrink_floor, int(cand * 0.95))
+                trial = layout_at(cand)
+                if trial is None:
+                    break
+                best_fit = trial
+                if trial['fits']:
+                    break
+        elif orig_font_size * 3.0 > best_fit['font_size']:
+            # Jagged masks are non-convex: fit is NOT monotonic in font size
+            # (a larger size re-wraps into shorter lines that can thread the
+            # narrow notches). Scan all the way to the cap and keep the
+            # largest fitting layout, instead of stopping at first failure.
+            grow = best_fit['font_size']
+            while grow < orig_font_size * 3.0:
+                nxt = int(grow * 1.1)
+                if nxt <= grow:
+                    break
+                trial = layout_at(nxt)
+                if trial is not None and trial['fits']:
+                    best_fit = trial
+                grow = nxt
+
+        if _RENDER_DEBUG_DIR:
+            try:
+                os.makedirs(_RENDER_DEBUG_DIR, exist_ok=True)
+                m_h, m_w = ballon_mask.shape[:2]
+                crop = original_img[xyxy[1]:xyxy[3], xyxy[0]:xyxy[2]]
+                crop = cv2.resize(crop, (m_w, m_h))
+                cnts, _ = cv2.findContours(ballon_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                ov = crop.copy()
+                cv2.drawContours(ov, cnts, -1, (255, 0, 0), 2)
+                vis = cv2.cvtColor(ballon_mask, cv2.COLOR_GRAY2BGR)
+                for l in best_fit['textlines']:
+                    cv2.rectangle(vis, (int(l.pos_x - best_fit['sw']), int(l.pos_y + best_fit['y_offset'])),
+                                  (int(l.pos_x + l.length + best_fit['sw']), int(l.pos_y + best_fit['line_height'] + best_fit['y_offset'])), (0, 0, 255), 2)
+                slug = re.sub(r'[^a-z0-9]+', '_', region.translation.lower())[:24]
+                cv2.imwrite(os.path.join(_RENDER_DEBUG_DIR, f'r{_ridx:02d}_{slug}.png'), np.hstack([ov, vis]))
+                print(f"[render-dbg] r{_ridx:02d} '{region.translation[:36]}' fs={best_fit['font_size']} orig={orig_font_size} fits={best_fit['fits']} mask_bbox=({region_x},{region_y},{region_w},{region_h}) mask_area={int((ballon_mask > 0).sum())}", flush=True)
+            except Exception as _e:
+                print('[render-dbg] dump failed:', _e, flush=True)
+
+        font_size, sw, line_height, delimiter_len = (
+            best_fit['font_size'], best_fit['sw'], best_fit['line_height'], best_fit['delimiter_len'])
+        base_length, word_lengths = best_fit['base_length'], best_fit['word_lengths']
+        textlines = best_fit['textlines']
         line_cy = np.array([line.pos_y for line in textlines]).mean() + line_height / 2
         region_cy = region_y + region_h / 2
-        y_offset = int(round(np.clip(region_cy - line_cy, -line_height, line_height)))
+        y_offset = best_fit['y_offset']
 
         lines_x1, lines_x2 = [], []
         for line in textlines:

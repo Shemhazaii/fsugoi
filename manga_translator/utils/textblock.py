@@ -20,6 +20,7 @@ LANGUAGE_ORIENTATION_PRESETS = {
     'FRA': 'h',
     'DEU': 'h',
     'HUN': 'h',
+    'IND': 'h',
     'ITA': 'h',
     'JPN': 'auto',
     'KOR': 'h',
@@ -291,7 +292,13 @@ class TextBlock(object):
     def get_translation_for_rendering(self):
         # Right-to-left text stays in logical order: the renderer shapes it and
         # lays it out right to left (see text_render.put_text_horizontal_rtl)
-        return self.translation
+        t = self.translation
+        # Latin targets: normalize missing space after punctuation (common in
+        # MT output, e.g. "terus,siang"). Only when a letter follows so that
+        # "!!", "..." and decimal numbers are untouched.
+        if t and re.search(r'[A-Za-z]', t):
+            t = re.sub(r'([,.!?…;:])(?=[A-Za-zÀ-ÿ])', r'\1 ', t)
+        return t
 
     @property
     def is_bulleted_list(self):

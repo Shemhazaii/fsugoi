@@ -1,5 +1,47 @@
-# Manga/Image Translator (English Readme)
-Last Updated: 2025/05/10
+# fsugoi — manga-image-translator fork
+
+> Fork pribadi berbasis [zyddnys/manga-image-translator](https://github.com/zyddnys/manga-image-translator) (MIT, upstream docs di bawah). Nama "fsugoi" = fork-sugoi: engine ini melayani client Sugoi_Desktop/translation-service via Sugoi-WS, tapi **tidak** terkait proyek Sugoi (translator) itu sendiri.
+
+## Apa yang beda dari upstream
+
+**Renderer mask-aware (`Renderer.manga2Eng`, aktif by default)**
+- Teks diterjemahkan *didiamkan* di dalam mask bubble asli, bukan di-warp ke bounding-box OCR. Font di-search per region: kecilkan sampai semua baris + stroke masuk mask, lalu besarkan lagi sampai pas (scan penuh — mask bergerigi bikin fit non-monotonik).
+- Ekstraksi bubble ditulis ulang (`rendering/ballon_extractor.py`): Canny + flood-fill putih (text hole di-refill, ambang bertingkat), window rasio 16:9 & 1:1, validasi coverage, dan tes kebocoran (mask menempel 4 tepi / area >4.5× rect = ditolak).
+- Caption box gelap ala komik Barat: mask diganti persegi panjang yang tumbuh dari rect OCR selama warna tepi masih cocok warna kotak — mencegah mask bocor ke background panel dan font mengecil mikro.
+- Mask milik region lain dipotong dari mask region aktif supaya teks tidak tumpang tindih antar region.
+- `IND` (Indonesia) didaftarkan sebagai bahasa horizontal di `LANGUAGE_ORIENTATION_PRESETS`.
+
+**Backend OCR baru**
+- `tesseract` — Tesseract sistem per textline, 4 varian (psm 7/6 × binarize/grayscale, confidence tertinggi menang), fallback rotasi strip vertikal.
+- `strata` — VLM OCR via gateway OpenAI-compatible lokal (default `qwen3.8-flash-next-iq3_s`, vision-capable). Transkripsi font stylized/DC jauh lebih akurat daripada Tesseract. Env: `STRATA_API_KEY` (wajib), `STRATA_API_BASE`, `STRATA_OCR_MODEL`.
+- Auto-select: sumber non-CJK → strata (kalau ada key), fallback tesseract; sumber CJK tetap `mocr`.
+
+**Engine & tooling**
+- `engine.py` — Sugoi-WS server (:30767) yang menggerakkan `manga_translator` + Hy-MT3-7B lewat llama-server (`:8180`, OpenAI-compatible). Supervisor `run_stack.sh`.
+- `batch_run.py` — CLI one-shot per file/folder. Flag: `-o DIR`, `--src LANG` (aktifkan auto OCR Latin), `-f webp|png`, `--font-color FG[:BG]`, `--min-font`, `--line-spacing`, `--alignment`, `--no-hyphenation`.
+- `config/gpt.hymt3.yaml` — prompt Hy-MT3 (target-keyed, source auto-detect).
+- Fix alignment translator: marker kosong (`<|4|><|5|>`) yang dikeluarkan Hy-MT3 tidak lagi menggeser semua terjemahan berikutnya.
+
+## Quickstart
+
+```bash
+# 1. Model OCR/inpaint ke ./models (lihat upstream docs di bawah)
+# 2. Serve Hy-MT3 (OpenAI-compatible):
+llama-server -m Hy-MT3-7B-Q4_K_M.gguf --port 8180 -c 4096 -ngl 99 -fa on
+
+# 3. Jalankan engine WS (dipakai Sugoi_Desktop / translation-service):
+CUSTOM_OPENAI_API_BASE=http://localhost:8180/v1 ./run_stack.sh
+
+# 4. Atau sekali jalan via CLI:
+.venv/bin/python batch_run.py page.webp --src en -o out/
+```
+
+Env utama engine: `CUSTOM_OPENAI_API_BASE` / `CUSTOM_OPENAI_MODEL`, `GPT_PROMPT_FILE`, `OCR_MODEL`, `DETECTOR`, `INPAINTER`, `STRATA_API_KEY`, `ENGINE_VERBOSE=1` (dump OCR+font per region), `RENDER_DEBUG_DIR=...` (debug mask font-fit).
+
+---
+
+# Manga/Image Translator (English Readme) — upstream
+Last Updated: 2025-05-10
 ---
 ![Commit activity](https://img.shields.io/github/commit-activity/m/zyddnys/manga-image-translator)
 ![Lines of code](https://img.shields.io/tokei/lines/github/zyddnys/manga-image-translator?label=lines%20of%20code)
